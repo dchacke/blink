@@ -29,6 +29,7 @@ final class SearchController: NSObject, NSTextFieldDelegate, NSWindowDelegate {
     private let index: AppIndex
     private let files: FileIndex
     private let icons = NSCache<NSString, NSImage>()
+    private let history = SearchHistory()
     private let panel = Panel(
         contentRect: .zero,
         styleMask: [.borderless, .nonactivatingPanel],
@@ -141,6 +142,7 @@ final class SearchController: NSObject, NSTextFieldDelegate, NSWindowDelegate {
     }
 
     private func show() {
+        history.stopBrowsing()
         let mouse = NSEvent.mouseLocation
         let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) }
             ?? NSScreen.main ?? NSScreen.screens[0]
@@ -227,6 +229,7 @@ final class SearchController: NSObject, NSTextFieldDelegate, NSWindowDelegate {
     // Opens the app or file, or copies the calculation's result.
     private func activate(_ i: Int) {
         guard results.indices.contains(i) else { return }
+        history.record(field.stringValue)
         hide()
         switch results[i] {
         case .calculation(let value):
@@ -281,15 +284,35 @@ final class SearchController: NSObject, NSTextFieldDelegate, NSWindowDelegate {
     }
 
     func controlTextDidChange(_ notification: Notification) {
+        history.stopBrowsing()
         update()
+    }
+
+    // Puts a past search in the field, with the cursor at its end.
+    private func recall(_ query: String) {
+        field.stringValue = query
+        update()
+        field.currentEditor()?.selectedRange = NSRange(location: (query as NSString).length, length: 0)
     }
 
     func control(
         _ control: NSControl, textView: NSTextView, doCommandBy selector: Selector
     ) -> Bool {
         switch selector {
-        case #selector(NSResponder.moveDown(_:)): select(selection + 1)
-        case #selector(NSResponder.moveUp(_:)): select(selection - 1)
+        // Up from the top result goes to past searches, and up and down
+        // step through them until you type.
+        case #selector(NSResponder.moveDown(_:)):
+            if history.isBrowsing, let query = history.newer() {
+                recall(query)
+            } else {
+                select(selection + 1)
+            }
+        case #selector(NSResponder.moveUp(_:)):
+            if history.isBrowsing || selection == 0, let query = history.older(than: field.stringValue) {
+                recall(query)
+            } else {
+                select(selection - 1)
+            }
         case #selector(NSResponder.insertNewline(_:)): activate(selection)
         case #selector(NSResponder.cancelOperation(_:)): hide()
         default: return false
