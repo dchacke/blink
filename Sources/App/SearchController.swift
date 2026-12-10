@@ -41,6 +41,8 @@ final class SearchController: NSObject, NSTextFieldDelegate, NSWindowDelegate {
     private var results: [Result] = []
     private var selection = 0
     private var topLeft = NSPoint.zero
+    // The app the panel opened over, which keeps the menu bar.
+    private var activeApp: NSRunningApplication?
 
     init(index: AppIndex, files: FileIndex) {
         self.index = index
@@ -152,6 +154,7 @@ final class SearchController: NSObject, NSTextFieldDelegate, NSWindowDelegate {
         // case files changed, with the same result selected. The query is
         // selected, so typing replaces it.
         update(keepingSelection: true)
+        activeApp = NSWorkspace.shared.frontmostApplication
         panel.makeKeyAndOrderFront(nil)
         panel.makeFirstResponder(field)
         field.selectText(nil)
@@ -295,7 +298,34 @@ final class SearchController: NSObject, NSTextFieldDelegate, NSWindowDelegate {
     }
 
     func windowDidResignKey(_ notification: Notification) {
+        // When the app the panel opened over quits, macOS makes another app
+        // active, which takes the keyboard. Take it back instead of closing,
+        // so you can keep typing.
+        if let app = activeApp, app.hasQuit {
+            activeApp = nil
+            DispatchQueue.main.async { [self] in
+                guard panel.isVisible else { return }
+                activeApp = NSWorkspace.shared.frontmostApplication.flatMap {
+                    $0.processIdentifier == app.processIdentifier ? nil : $0
+                }
+                panel.makeKey()
+            }
+            return
+        }
         hide()
+    }
+}
+
+private extension NSRunningApplication {
+    /// Whether the app has quit or is on its way out. Asks the kernel, since
+    /// `isTerminated` can lag behind the next app becoming active.
+    var hasQuit: Bool {
+        if isTerminated { return true }
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var mib = [CTL_KERN, KERN_PROC, KERN_PROC_PID, processIdentifier]
+        guard sysctl(&mib, 4, &info, &size, nil, 0) == 0 else { return false }
+        return size == 0 || Int32(info.kp_proc.p_stat) == SZOMB || info.kp_proc.p_flag & P_WEXIT != 0
     }
 }
 
